@@ -1,20 +1,24 @@
 extends SceneTree
-## Renderiza frames da garagem e da corrida e salva PNGs (uso: --script).
+## Teste visual v1.0.1: abertura (logo), garagem (foto do piloto) e corrida.
+func _shot(path: String) -> void:
+	await RenderingServer.frame_post_draw
+	var img := root.get_texture().get_image()
+	var err := img.save_png(path)
+	print("SHOT ", path, " size=", img.get_size(), " err=", err)
+
 func _init() -> void:
 	var scene: PackedScene = load("res://scenes/main.tscn")
 	var main: Node = scene.instantiate()
 	root.add_child(main)
-	await create_timer(1.2).timeout
-	await RenderingServer.frame_post_draw
-	root.get_texture().get_image().save_png("res://screenshots/garagem.png")
+	await create_timer(1.0).timeout
+	await _shot("res://screenshots/v101-abertura.png")
+	await create_timer(2.4).timeout
+	await _shot("res://screenshots/v101-garagem.png")
 	main._start_race()
 	main.countdown = 0.0
 	Input.action_press("accelerate")
-	Input.action_press("nitro")
-	await create_timer(4.5).timeout
-	await RenderingServer.frame_post_draw
-	root.get_texture().get_image().save_png("res://screenshots/corrida.png")
+	await create_timer(1.9).timeout
+	await _shot("res://screenshots/v101-corrida.png")
 	Input.action_release("accelerate")
-	Input.action_release("nitro")
 	print("SCREENSHOTS_OK")
 	quit()

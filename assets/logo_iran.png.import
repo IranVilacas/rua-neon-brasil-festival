@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://k7feqn52bmnw"
-path="res://.godot/imported/garagem.png-a785beef23c3a1cb087cba0e39fb0b80.ctex"
+uid="uid://cq8ivb4kbv351"
+path="res://.godot/imported/logo_iran.png-51a8386cc2f406f537724c20b2999c28.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://screenshots/garagem.png"
-dest_files=["res://.godot/imported/garagem.png-a785beef23c3a1cb087cba0e39fb0b80.ctex"]
+source_file="res://assets/logo_iran.png"
+dest_files=["res://.godot/imported/logo_iran.png-51a8386cc2f406f537724c20b2999c28.ctex"]
 
 [params]
 

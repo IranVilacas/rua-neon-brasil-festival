@@ -75,8 +75,12 @@ var day_t := 0.02
 var sun: DirectionalLight3D
 var world_env: Environment
 var traffic: Array[Dictionary] = []
+var is_mobile := false
+var splash_ui: CanvasLayer
 
 func _ready() -> void:
+	# v1.0.1: Compatibility (OpenGL) em tudo — Forward+/Vulkan dava tela preta no Android.
+	is_mobile = OS.has_feature("mobile") or OS.has_feature("android") or OS.has_feature("ios")
 	rng.seed = 20261220
 	curve = Curve3D.new()
 	for p in TRACK_POINTS:
@@ -91,52 +95,58 @@ func _ready() -> void:
 	_build_audio()
 	_build_ui()
 	_show_garage(true)
+	_build_splash()
 
 # ---------------------------------------------------------------- ambiente
 func _build_environment() -> void:
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.008, 0.01, 0.035)
+	env.background_color = Color(0.04, 0.06, 0.13)  # nunca preto, mesmo se algo falhar
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.16, 0.2, 0.38)
-	env.ambient_light_energy = 0.55
+	env.ambient_light_color = Color(0.34, 0.4, 0.58)
+	env.ambient_light_energy = 1.15 if is_mobile else 1.05
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.15
+	env.tonemap_exposure = 1.12
 	env.glow_enabled = true
-	env.glow_intensity = 0.85
+	env.glow_intensity = 0.55
 	env.glow_strength = 1.15
 	env.glow_bloom = 0.12
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.03, 0.05, 0.11)
-	env.fog_density = 0.0038
-	env.volumetric_fog_enabled = true
+	env.fog_light_color = Color(0.07, 0.1, 0.2)
+	env.fog_density = 0.002
+	# SSR/SSAO/neblina volumétrica só existem no Forward+; no Compatibility/mobile
+	# ficam desligados (eram parte da causa da tela preta/peso no celular).
+	var heavy_ok: bool = not is_mobile and str(ProjectSettings.get_setting("rendering/renderer/rendering_method", "")) == "forward_plus"
+	env.volumetric_fog_enabled = heavy_ok
 	env.volumetric_fog_density = 0.012
 	env.volumetric_fog_albedo = Color(0.35, 0.45, 0.7)
-	env.ssr_enabled = true
+	env.ssr_enabled = heavy_ok
 	env.ssr_max_steps = 64
-	env.ssao_enabled = true
+	env.ssao_enabled = heavy_ok
 	env.adjustment_enabled = true
-	env.adjustment_saturation = 1.18
+	env.adjustment_saturation = 1.05
 	env.adjustment_contrast = 1.06
 	we.environment = env
 	world_env = env
 	add_child(we)
 	var moon := DirectionalLight3D.new()
 	moon.light_color = Color(0.45, 0.55, 0.9)
-	moon.light_energy = 0.35
+	moon.light_energy = 0.75
 	moon.rotation_degrees = Vector3(-52, -35, 0)
-	moon.shadow_enabled = true
+	moon.shadow_enabled = not is_mobile
+	moon.directional_shadow_max_distance = 220.0
 	sun = moon
 	add_child(moon)
-	# Sonda de reflexo sobre a pista: neon/cidade refletidos no asfalto molhado.
-	var probe := ReflectionProbe.new()
-	probe.size = Vector3(500, 60, 500)
-	probe.origin_offset = Vector3(190, 6, -140)
-	probe.intensity = 1.0
-	probe.update_mode = ReflectionProbe.UPDATE_ALWAYS
-	add_child(probe)
+	# Sonda de reflexo só fora do mobile/Compatibility (UPDATE_ALWAYS era pesado demais).
+	if not is_mobile and str(ProjectSettings.get_setting("rendering/renderer/rendering_method", "")) == "forward_plus":
+		var probe := ReflectionProbe.new()
+		probe.size = Vector3(500, 60, 500)
+		probe.origin_offset = Vector3(190, 6, -140)
+		probe.intensity = 1.0
+		probe.update_mode = ReflectionProbe.UPDATE_ONCE
+		add_child(probe)
 	camera = Camera3D.new()
 	camera.fov = 68.0
 	camera.far = 900.0
@@ -145,6 +155,8 @@ func _build_environment() -> void:
 func _mat(color: Color, rough := 0.85, metal := 0.0, emission := 0.0) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.albedo_color = color
+	if color.a < 1.0:
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	m.roughness = rough
 	m.metallic = metal
 	if emission > 0.0:
@@ -170,7 +182,7 @@ func _build_city() -> void:
 	add_child(city)
 	# Chão geral escuro e molhado.
 	_box(city, Vector3(1100, 0.2, 1100), Vector3(190, -0.35, -140),
-		_mat(Color(0.015, 0.018, 0.03), 0.25, 0.55))
+		_mat(Color(0.13, 0.14, 0.2), 0.55, 0.05))
 	_build_road(city)
 	_build_buildings(city)
 	_build_street_props(city)
@@ -183,9 +195,9 @@ func _road_transform(offset: float) -> Transform3D:
 
 func _build_road(city: Node3D) -> void:
 	# Asfalto molhado: roughness baixa + metálico = reflexo de neon (SSR + sonda).
-	var asphalt := _mat(Color(0.02, 0.022, 0.035), 0.08, 0.85)
-	var curb_l := _mat(NEON_COLORS[0], 0.4, 0.0, 2.2)
-	var curb_r := _mat(NEON_COLORS[1], 0.4, 0.0, 2.2)
+	var asphalt := _mat(Color(0.16, 0.17, 0.22), 0.45, 0.1)
+	var curb_l := _mat(NEON_COLORS[0], 0.4, 0.0, 1.1)
+	var curb_r := _mat(NEON_COLORS[1], 0.4, 0.0, 1.1)
 	var line_mat := _mat(Color(0.9, 0.9, 0.85), 0.35, 0.0, 0.35)
 	var step := 6.0
 	var count := int(track_length / step)
@@ -213,9 +225,9 @@ func _build_road(city: Node3D) -> void:
 
 func _build_buildings(city: Node3D) -> void:
 	var wall_mats: Array[Material] = []
-	for c in [Color(0.05, 0.055, 0.08), Color(0.07, 0.06, 0.09), Color(0.04, 0.05, 0.075),
-			Color(0.08, 0.065, 0.07), Color(0.05, 0.07, 0.09)]:
-		wall_mats.append(_mat(c, 0.55, 0.25))
+	for c in [Color(0.14, 0.15, 0.22), Color(0.18, 0.15, 0.24), Color(0.11, 0.14, 0.21),
+			Color(0.2, 0.16, 0.19), Color(0.13, 0.18, 0.24)]:
+		wall_mats.append(_mat(c, 0.6, 0.05))
 	var win_warm := _mat(Color(1.0, 0.72, 0.35), 0.4, 0.0, 1.6)
 	var win_cool := _mat(Color(0.55, 0.8, 1.0), 0.4, 0.0, 1.3)
 	var placed := 0
@@ -265,7 +277,7 @@ func _build_street_props(city: Node3D) -> void:
 		pole.transform = base.translated_local(Vector3(0, 4.25, 0))
 		var lamp := _box(city, Vector3(0.7, 0.35, 1.6), Vector3.ZERO, lamp_mat)
 		lamp.transform = base.translated_local(Vector3(-side * 1.1, 8.5, 0))
-		if i % 3 == 0:
+		if i % (6 if is_mobile else 3) == 0:
 			var omni := OmniLight3D.new()
 			omni.light_color = Color(1.0, 0.78, 0.5)
 			omni.light_energy = 1.4
@@ -288,6 +300,9 @@ func _build_street_props(city: Node3D) -> void:
 			label.billboard = BaseMaterial3D.BILLBOARD_DISABLED
 			label.transform = board.transform.translated_local(Vector3(0, 0, 0.35))
 			city.add_child(label)
+			if is_mobile:
+				i += 1
+				continue
 			var glow := OmniLight3D.new()
 			glow.light_color = color
 			glow.light_energy = 1.1
@@ -314,7 +329,7 @@ func _build_street_props(city: Node3D) -> void:
 func _build_beach(city: Node3D) -> void:
 	# Mar com reflexo de lua/neon e morro com estátua estilizada ao fundo.
 	var sea := _box(city, Vector3(700, 0.15, 260), Vector3(190, -0.15, 330),
-		_mat(Color(0.01, 0.05, 0.11), 0.05, 0.9))
+		_mat(Color(0.04, 0.14, 0.28), 0.25, 0.3))
 	sea.material_override = sea.mesh.material
 	_box(city, Vector3(700, 0.1, 26), Vector3(190, -0.05, 196),
 		_mat(Color(0.35, 0.3, 0.22), 0.6, 0.1))
@@ -323,7 +338,7 @@ func _build_beach(city: Node3D) -> void:
 	cone.top_radius = 8.0
 	cone.bottom_radius = 120.0
 	cone.height = 150.0
-	cone.material = _mat(Color(0.015, 0.04, 0.03), 0.9)
+	cone.material = _mat(Color(0.05, 0.13, 0.1), 0.9)
 	hill.mesh = cone
 	hill.position = Vector3(-230, 74, 300)
 	city.add_child(hill)
@@ -335,7 +350,7 @@ func _build_beach(city: Node3D) -> void:
 
 func _build_rain() -> void:
 	rain = GPUParticles3D.new()
-	rain.amount = 2600
+	rain.amount = 700 if is_mobile else 2600
 	rain.lifetime = 0.75
 	rain.local_coords = false
 	var pm := ParticleProcessMaterial.new()
@@ -355,17 +370,18 @@ func _build_rain() -> void:
 	add_child(rain)
 
 # ---------------------------------------------------------------- carros
-func _make_car(def: Dictionary, paint: Color, neon: Color, wheel_scale: float) -> Node3D:
+func _make_car(def: Dictionary, paint: Color, neon: Color, wheel_scale: float, real_lights := true) -> Node3D:
 	var car := Node3D.new()
 	var body_mat := StandardMaterial3D.new()
 	body_mat.albedo_color = paint
-	body_mat.metallic = 0.85
-	body_mat.roughness = 0.16
-	body_mat.clearcoat_enabled = true
-	body_mat.clearcoat = 1.0
-	body_mat.clearcoat_roughness = 0.08
-	var dark := _mat(Color(0.02, 0.02, 0.03), 0.35, 0.6)
-	var glass := _mat(Color(0.02, 0.05, 0.1), 0.05, 0.95)
+	body_mat.metallic = 0.3
+	body_mat.roughness = 0.32
+	if str(ProjectSettings.get_setting("rendering/renderer/rendering_method", "")) == "forward_plus":
+		body_mat.clearcoat_enabled = true
+		body_mat.clearcoat = 1.0
+		body_mat.clearcoat_roughness = 0.08
+	var dark := _mat(Color(0.07, 0.07, 0.1), 0.45, 0.3)
+	var glass := _mat(Color(0.1, 0.2, 0.34), 0.2, 0.4)
 	var chrome := _mat(Color(0.8, 0.85, 0.9), 0.12, 1.0)
 	_box(car, Vector3(1.95, 0.52, 4.55), Vector3(0, 0.52, 0), body_mat)
 	_box(car, Vector3(1.8, 0.42, 1.5), Vector3(0, 0.72, -1.45), body_mat)
@@ -398,6 +414,8 @@ func _make_car(def: Dictionary, paint: Color, neon: Color, wheel_scale: float) -
 	for sx in [-0.68, 0.68]:
 		_box(car, Vector3(0.52, 0.2, 0.12), Vector3(sx, 0.68, -2.32), head_mat)
 		_box(car, Vector3(0.56, 0.18, 0.12), Vector3(sx, 0.72, 2.52), tail_mat)
+		if not real_lights:
+			continue
 		var spot := SpotLight3D.new()
 		spot.position = Vector3(sx, 0.75, -2.3)
 		spot.rotation_degrees = Vector3(-6, 180, 0)
@@ -413,6 +431,7 @@ func _make_car(def: Dictionary, paint: Color, neon: Color, wheel_scale: float) -
 	under.light_color = neon
 	under.light_energy = 1.6
 	under.omni_range = 6.5
+	under.visible = real_lights
 	car.add_child(under)
 	# Rodas com raios.
 	var wheels: Array[Node3D] = []
@@ -454,7 +473,7 @@ func _make_car(def: Dictionary, paint: Color, neon: Color, wheel_scale: float) -
 	car.set_meta("flames", flames)
 	# Spray de água dos pneus.
 	var spray := GPUParticles3D.new()
-	spray.amount = 90
+	spray.amount = 35 if is_mobile else 90
 	spray.lifetime = 0.55
 	spray.local_coords = false
 	var spm := ParticleProcessMaterial.new()
@@ -491,7 +510,7 @@ func _spawn_cars() -> void:
 		Color(0.95, 0.85, 0.1), Color(0.6, 0.3, 1.0)]
 	for i in 5:
 		var rdef: Dictionary = CAR_DEFS[i % CAR_DEFS.size()]
-		var rnode := _make_car(rdef, rival_colors[i], NEON_COLORS[(i + 2) % NEON_COLORS.size()], 1.0)
+		var rnode := _make_car(rdef, rival_colors[i], NEON_COLORS[(i + 2) % NEON_COLORS.size()], 1.0, not is_mobile)
 		add_child(rnode)
 		var rival := {"node": rnode, "offset": 26.0 + i * 17.0,
 			"lane": [-5.5, 4.5, -2.5, 6.0, 0.5][i], "speed": 0.0,
@@ -564,28 +583,31 @@ func _build_ui() -> void:
 	layer.add_child(hud)
 	hud_lap = _label(hud, "VOLTA 1/3", 40, Vector2(36, 26), Color(0.4, 0.95, 1.0))
 	hud_pos = _label(hud, "6º", 64, Vector2(36, 74), Color(1.0, 0.35, 0.75))
-	hud_msg = _label(hud, "", 84, Vector2(0, 300))
+	hud_msg = _label(hud, "", 72, Vector2(0, 230))
 	hud_msg.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	hud_msg.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	hud_speed = _label(hud, "0 km/h", 76, Vector2(-360, -170), Color.WHITE)
-	hud_speed.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	hud_speed = _label(hud, "0 km/h", 64, Vector2(920, 20), Color.WHITE)
+	hud_speed.size = Vector2(320, 80)
+	hud_speed.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	hud_nitro = ProgressBar.new()
 	hud_nitro.min_value = 0
 	hud_nitro.max_value = 100
 	hud_nitro.value = 100
 	hud_nitro.custom_minimum_size = Vector2(330, 26)
-	hud_nitro.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	hud_nitro.position = Vector2(-366, -86)
+	hud_nitro.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	hud_nitro.position = Vector2(-366, 132)
 	hud.add_child(hud_nitro)
-	_label(hud, "N₂O  SHIFT", 26, Vector2(-366, -122), Color(0.4, 0.85, 1.0)).set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	var nitro_label := _label(hud, "N2O  SHIFT", 26, Vector2(914, 100), Color(0.4, 0.85, 1.0))
+	nitro_label.size = Vector2(330, 36)
 	minimap = Control.new()
 	minimap.custom_minimum_size = Vector2(250, 250)
-	minimap.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	minimap.position = Vector2(30, -280)
+	minimap.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	minimap.position = Vector2(30, 160)
 	minimap.draw.connect(_draw_minimap)
 	hud.add_child(minimap)
 	_build_garage(layer)
-	_add_touch_controls()
+	if is_mobile or DisplayServer.is_touchscreen_available():
+		_add_touch_controls()
 	hud.visible = false
 
 func _draw_minimap() -> void:
@@ -610,22 +632,36 @@ func _build_garage(layer: CanvasLayer) -> void:
 	garage_ui = Control.new()
 	garage_ui.set_anchors_preset(Control.PRESET_FULL_RECT)
 	layer.add_child(garage_ui)
+	# Fundo sólido: menu visível mesmo se o 3D falhar (nunca tela preta).
+	var bg := ColorRect.new()
+	bg.color = Color(0.03, 0.02, 0.09, 0.35)
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	garage_ui.add_child(bg)
 	var panel := PanelContainer.new()
 	panel.set_anchors_preset(Control.PRESET_CENTER_LEFT)
-	panel.position = Vector2(48, -430)
-	panel.custom_minimum_size = Vector2(520, 860)
+	panel.position = Vector2(24, -356)
+	panel.custom_minimum_size = Vector2(500, 712)
+	var panel_style := StyleBoxFlat.new()
+	panel_style.bg_color = Color(0.05, 0.03, 0.14, 0.92)
+	panel_style.border_color = Color(1.0, 0.3, 0.7)
+	panel_style.set_border_width_all(3)
+	panel_style.set_corner_radius_all(18)
+	panel_style.set_content_margin_all(16)
+	panel.add_theme_stylebox_override("panel", panel_style)
 	garage_ui.add_child(panel)
+	_build_profile_card(garage_ui)
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 14)
+	box.add_theme_constant_override("separation", 6)
 	panel.add_child(box)
 	var title := Label.new()
-	title.text = "RUA NEON BRASIL"
-	title.add_theme_font_size_override("font_size", 54)
+	title.text = "RUA NEON BRASIL — Festival"
+	title.add_theme_font_size_override("font_size", 33)
 	title.add_theme_color_override("font_color", Color(1.0, 0.3, 0.7))
 	box.add_child(title)
 	var sub := Label.new()
 	sub.text = "Garagem — monte seu carro e corra na noite brasileira"
-	sub.add_theme_font_size_override("font_size", 24)
+	sub.add_theme_font_size_override("font_size", 18)
+	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(sub)
 	var rows := [
 		["Carro", "car"], ["Pintura", "paint"], ["Neon", "neon"],
@@ -636,41 +672,146 @@ func _build_garage(layer: CanvasLayer) -> void:
 		var name_l := Label.new()
 		name_l.text = row[0]
 		name_l.custom_minimum_size = Vector2(150, 0)
-		name_l.add_theme_font_size_override("font_size", 30)
+		name_l.add_theme_font_size_override("font_size", 26)
 		h.add_child(name_l)
 		var prev := Button.new()
 		prev.text = "◀"
-		prev.add_theme_font_size_override("font_size", 30)
+		prev.add_theme_font_size_override("font_size", 26)
+		prev.custom_minimum_size = Vector2(64, 30)
 		var key: String = row[1]
 		prev.pressed.connect(func() -> void: _tune(key, -1))
 		h.add_child(prev)
 		var next := Button.new()
 		next.text = "▶"
-		next.add_theme_font_size_override("font_size", 30)
+		next.add_theme_font_size_override("font_size", 26)
+		next.custom_minimum_size = Vector2(64, 30)
 		next.pressed.connect(func() -> void: _tune(key, 1))
 		h.add_child(next)
 		box.add_child(h)
 	garage_info = Label.new()
-	garage_info.add_theme_font_size_override("font_size", 27)
+	garage_info.add_theme_font_size_override("font_size", 21)
 	garage_info.add_theme_color_override("font_color", Color(0.45, 0.95, 1.0))
 	box.add_child(garage_info)
-	for mode_def in [["🌴 MUNDO LIVRE", "livre"], ["📖 HISTÓRIA", "historia"], ["🌀 EVENTO DRIFT", "drift"], ["⚡ EVENTO VELOCIDADE", "velocidade"]]:
+	for mode_def in [["MUNDO LIVRE", "livre"], ["HISTÓRIA", "historia"], ["EVENTO DRIFT", "drift"], ["EVENTO VELOCIDADE", "velocidade"]]:
 		var mb := Button.new()
 		mb.text = mode_def[0]
-		mb.add_theme_font_size_override("font_size", 30)
+		mb.add_theme_font_size_override("font_size", 22)
+		mb.custom_minimum_size = Vector2(0, 34)
 		var mname: String = mode_def[1]
 		mb.pressed.connect(func() -> void: mode = mname; _start_race())
 		box.add_child(mb)
 	var start := Button.new()
-	start.text = "🏁  CORRIDA DO FESTIVAL"
-	start.add_theme_font_size_override("font_size", 44)
+	start.text = "CORRIDA DO FESTIVAL"
+	start.add_theme_font_size_override("font_size", 29)
+	start.custom_minimum_size = Vector2(0, 46)
 	start.pressed.connect(_start_race)
 	box.add_child(start)
 	var help := Label.new()
-	help.text = "WASD/setas dirigir · SHIFT nitro · ESPAÇO drift\nC câmera · R pista · T dia/noite · ESC garagem"
-	help.add_theme_font_size_override("font_size", 23)
+	help.text = "WASD dirigir · SHIFT nitro · ESPAÇO drift · C câmera · ESC garagem"
+	help.add_theme_font_size_override("font_size", 17)
 	box.add_child(help)
 	_refresh_garage_info()
+
+
+func _tex(path: String) -> Texture2D:
+	var t := load(path) as Texture2D
+	return t
+
+func _build_profile_card(parent: Control) -> void:
+	# Foto + logotipo do Iran no perfil do piloto (canto superior direito da garagem).
+	var card := PanelContainer.new()
+	card.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	card.position = Vector2(-356, 24)
+	card.custom_minimum_size = Vector2(332, 128)
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color(0.05, 0.03, 0.14, 0.92)
+	st.border_color = Color(0.15, 0.9, 1.0)
+	st.set_border_width_all(3)
+	st.set_corner_radius_all(16)
+	st.set_content_margin_all(12)
+	card.add_theme_stylebox_override("panel", st)
+	parent.add_child(card)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 12)
+	card.add_child(h)
+	var foto := TextureRect.new()
+	foto.texture = _tex("res://assets/foto_iran.jpg")
+	foto.custom_minimum_size = Vector2(96, 96)
+	foto.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	foto.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	h.add_child(foto)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 4)
+	h.add_child(v)
+	var logo := TextureRect.new()
+	logo.texture = _tex("res://assets/logo_iran.jpg")
+	logo.custom_minimum_size = Vector2(188, 62)
+	logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	v.add_child(logo)
+	var pilot := Label.new()
+	pilot.text = "Piloto: Iran Vilacas"
+	pilot.add_theme_font_size_override("font_size", 23)
+	pilot.add_theme_color_override("font_color", Color(0.45, 0.95, 1.0))
+	v.add_child(pilot)
+
+func _build_splash() -> void:
+	# Abertura de 2,5s: logotipo do Iran em tela cheia (toque/tecla pula).
+	splash_ui = CanvasLayer.new()
+	splash_ui.layer = 20
+	add_child(splash_ui)
+	var root := Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	splash_ui.add_child(root)
+	var bg := ColorRect.new()
+	bg.color = Color(0.03, 0.02, 0.08)
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.add_child(bg)
+	var logo := TextureRect.new()
+	logo.texture = _tex("res://assets/logo_iran.jpg")
+	logo.set_anchors_preset(Control.PRESET_FULL_RECT)
+	logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	root.add_child(logo)
+	var strip := ColorRect.new()
+	strip.color = Color(0.02, 0.01, 0.06, 0.78)
+	strip.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	strip.offset_top = -168
+	strip.offset_bottom = 0
+	root.add_child(strip)
+	var title := Label.new()
+	title.text = "RUA NEON BRASIL — Festival"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 54)
+	title.add_theme_color_override("font_color", Color(1.0, 0.35, 0.75))
+	title.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	title.position = Vector2(0, -158)
+	root.add_child(title)
+	var sub := Label.new()
+	sub.text = "Um jogo de Iran Vilacas"
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sub.add_theme_font_size_override("font_size", 32)
+	sub.add_theme_color_override("font_color", Color.WHITE)
+	sub.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	sub.position = Vector2(0, -92)
+	root.add_child(sub)
+	var loading := Label.new()
+	loading.text = "Carregando..."
+	loading.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	loading.add_theme_font_size_override("font_size", 24)
+	loading.add_theme_color_override("font_color", Color(0.45, 0.95, 1.0))
+	loading.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	loading.position = Vector2(0, -48)
+	root.add_child(loading)
+	root.gui_input.connect(func(event: InputEvent) -> void:
+		if event is InputEventMouseButton and event.pressed:
+			_close_splash())
+	get_tree().create_timer(2.5).timeout.connect(_close_splash)
+
+func _close_splash() -> void:
+	if splash_ui and is_instance_valid(splash_ui):
+		splash_ui.queue_free()
+		splash_ui = null
 
 func _tune(key: String, delta: int) -> void:
 	var limits := {"car": CAR_DEFS.size(), "paint": 7, "neon": NEON_COLORS.size(),
@@ -694,7 +835,7 @@ func _rebuild_player_car() -> void:
 func _refresh_garage_info() -> void:
 	var engines := ["1.0", "1.6 Flex", "2.0 Turbo"]
 	var wheels := ["Aro 15", "Aro 17", "Aro 20"]
-	garage_info.text = "%s · R$ %d\nMotor %s · %s\n💰 R$ %d · ⭐ %d XP\n%s" % [CAR_DEFS[tuning.car].name, CAR_DEFS[tuning.car].price, engines[tuning.engine], wheels[tuning.wheels], money, xp, STORY[mini(story_chapter, STORY.size()-1)].title]
+	garage_info.text = "%s · R$ %d\nMotor %s · %s · R$ %d · %d XP\n%s" % [CAR_DEFS[tuning.car].name, CAR_DEFS[tuning.car].price, engines[tuning.engine], wheels[tuning.wheels], money, xp, STORY[mini(story_chapter, STORY.size()-1)].title]
 
 func _show_garage(show: bool) -> void:
 	garage_ui.visible = show
@@ -732,7 +873,7 @@ func _physics_process(delta: float) -> void:
 		return
 	if countdown > 0.0:
 		countdown -= delta
-		hud_msg.text = str(maxi(1, int(countdown))) if countdown > 0.15 else "VAI! 🏁"
+		hud_msg.text = str(maxi(1, int(countdown))) if countdown > 0.15 else "VAI!"
 		if countdown <= 0.0:
 			hud_msg.text = ""
 		return
@@ -875,7 +1016,7 @@ func _update_race_state() -> void:
 			story_chapter = mini(story_chapter + 1, STORY.size() - 1)
 		money += reward
 		xp += 100 * (6 - pos)
-		hud_msg.text = "🏁 %dº LUGAR! +R$ %d\nTempo %.1fs — ENTER garagem" % [pos, reward, race_time]
+		hud_msg.text = "%dº LUGAR! +R$ %d\nTempo %.1fs — ENTER garagem" % [pos, reward, race_time]
 
 func _player_position() -> int:
 	var pos := 1
@@ -887,7 +1028,7 @@ func _player_position() -> int:
 func _update_hud() -> void:
 	var speed := (player.vel as Vector3).length() * 3.6
 	hud_speed.text = "%d km/h" % int(speed)
-	hud_lap.text = ("MUNDO LIVRE 🌴" if mode == "livre" else "DRIFT %d pts · %.0fs" % [int(drift_score), event_timer] if mode == "drift" else "TOP %.0f km/h · %.0fs" % [top_speed_run, event_timer] if mode == "velocidade" else "VOLTA %d/%d" % [mini(lap, total_laps), total_laps])
+	hud_lap.text = ("MUNDO LIVRE" if mode == "livre" else "DRIFT %d pts · %.0fs" % [int(drift_score), event_timer] if mode == "drift" else "TOP %.0f km/h · %.0fs" % [top_speed_run, event_timer] if mode == "velocidade" else "VOLTA %d/%d" % [mini(lap, total_laps), total_laps])
 	hud_pos.text = "%dº" % _player_position()
 	hud_nitro.value = player.nitro * 100.0
 
@@ -980,7 +1121,7 @@ func _build_festival(city: Node3D) -> void:
 	_box(city, Vector3(2, 38, 2), Vector3(482, 17, 150), _mat(Color(0.1,0.1,0.14),0.4,0.7))
 
 func _build_highway(city: Node3D) -> void:
-	var asphalt := _mat(Color(0.025,0.028,0.04), 0.1, 0.8)
+	var asphalt := _mat(Color(0.16,0.17,0.22), 0.45, 0.1)
 	_box(city, Vector3(26, 0.12, 900), Vector3(620, 0.02, -140), asphalt)
 	for i in 90:
 		_box(city, Vector3(0.35, 0.06, 4), Vector3(620, 0.12, -580 + i * 10), _mat(Color(0.95,0.9,0.6),0.3,0,0.6))
@@ -993,13 +1134,13 @@ func _build_highway(city: Node3D) -> void:
 		cone.top_radius = rng.randf_range(6, 18)
 		cone.bottom_radius = rng.randf_range(70, 130)
 		cone.height = rng.randf_range(70, 150)
-		cone.material = _mat(Color(0.02,0.06,0.045),0.95)
+		cone.material = _mat(Color(0.06,0.15,0.11),0.95)
 		hill.mesh = cone
 		hill.position = Vector3(rng.randf_range(-420, 760), cone.height/2 - 4, rng.randf_range(-720, -560) if i % 2 == 0 else rng.randf_range(420, 560))
 		city.add_child(hill)
 	for i in 10:
 		var def: Dictionary = CAR_DEFS[i % CAR_DEFS.size()]
-		var node := _make_car(def, _paint_color(i), NEON_COLORS[i % NEON_COLORS.size()], 1.0)
+		var node := _make_car(def, _paint_color(i), NEON_COLORS[i % NEON_COLORS.size()], 1.0, not is_mobile)
 		add_child(node)
 		traffic.append({"node": node, "z": -520.0 + i * 85.0, "lane": 614.0 if i % 2 == 0 else 626.0, "speed": rng.randf_range(14, 24) * (1.0 if i % 2 == 0 else -1.0)})
 
@@ -1021,9 +1162,9 @@ func _update_day_night(delta: float) -> void:
 		sun.light_energy = lerpf(0.3, 1.35, day01)
 		sun.light_color = Color(0.45,0.55,0.9).lerp(Color(1.0,0.92,0.78), day01)
 	if world_env:
-		world_env.background_color = Color(0.008,0.01,0.035).lerp(Color(0.35,0.62,0.95), day01)
-		world_env.ambient_light_energy = lerpf(0.55, 0.95, day01)
-		world_env.fog_light_color = Color(0.03,0.05,0.11).lerp(Color(0.65,0.78,0.95), day01)
+		world_env.background_color = Color(0.04,0.06,0.13).lerp(Color(0.35,0.62,0.95), day01)
+		world_env.ambient_light_energy = lerpf(1.1, 1.15, day01)
+		world_env.fog_light_color = Color(0.07,0.1,0.2).lerp(Color(0.65,0.78,0.95), day01)
 		world_env.glow_intensity = lerpf(0.9, 0.25, day01)
 	if rain:
 		rain.emitting = day01 < 0.45
@@ -1046,13 +1187,13 @@ func _update_event(delta: float) -> void:
 			var reward := int(drift_score / 10.0) if mode == "drift" else int(top_speed_run * 45.0)
 			money += reward
 			xp += 150
-			hud_msg.text = ("🌀 DRIFT %d pts! +R$ %d" % [int(drift_score), reward]) if mode == "drift" else ("⚡ TOP %.0f km/h! +R$ %d" % [top_speed_run, reward])
+			hud_msg.text = ("DRIFT %d pts! +R$ %d" % [int(drift_score), reward]) if mode == "drift" else ("TOP %.0f km/h! +R$ %d" % [top_speed_run, reward])
 			hud_msg.text += "\nENTER garagem"
 
 func _add_touch_controls() -> void:
 	# Botões de toque (Android): segurar = ação pressionada.
 	var defs := [["◀", "steer_left", Vector2(30, -260)], ["▶", "steer_right", Vector2(190, -260)],
-		["FREIO", "brake", Vector2(-520, -260)], ["N₂O", "nitro", Vector2(-360, -420)],
+		["FREIO", "brake", Vector2(-520, -260)], ["N2O", "nitro", Vector2(-360, -420)],
 		["ACELERAR", "accelerate", Vector2(-210, -260)], ["DRIFT", "handbrake", Vector2(-520, -420)]]
 	for d in defs:
 		var b := Button.new()
