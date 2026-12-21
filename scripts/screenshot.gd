@@ -1,5 +1,5 @@
 extends SceneTree
-## Teste visual v1.1.0: abertura, garagem Kids e Passeio Livre (coleta moeda).
+## Teste visual v1.2.0: abertura, garagem e corrida noturna realista.
 func _shot(path: String) -> void:
 	await RenderingServer.frame_post_draw
 	var img := root.get_texture().get_image()
@@ -9,29 +9,22 @@ func _init() -> void:
 	var main: Node = load("res://scenes/main.tscn").instantiate()
 	root.add_child(main)
 	await create_timer(1.0).timeout
-	await _shot("res://screenshots/v110-abertura.png")
+	await _shot("res://screenshots/v120-abertura.png")
 	await create_timer(2.4).timeout
-	await _shot("res://screenshots/v110-garagem.png")
-	main.scenario_idx = 0
-	main._cycle_custom("paint")
-	main._cycle_custom("sticker")
-	main._start_kids()
-	# Teleporta para perto da primeira moeda para provar coleta/power-up.
-	for pu in main.powerups:
-		if pu.kind == "coin":
-			(main.player.node as Node3D).position = pu.home + Vector3(0, -1.1, 6)
-			break
+	await _shot("res://screenshots/v120-garagem.png")
+	main.mode = "corrida"
+	main._start_race()
+	main.countdown = 0.0
 	Input.action_press("accelerate")
+	await create_timer(3.2).timeout
 	Input.action_press("nitro")
-	await create_timer(2.2).timeout
-	main._honk()
-	await create_timer(0.35).timeout
-	await _shot("res://screenshots/v110-kids.png")
+	await create_timer(1.2).timeout
+	await _shot("res://screenshots/v120-corrida.png")
 	Input.action_release("accelerate")
 	Input.action_release("nitro")
-	print("KIDS_STATE coins=", main.kids_coins, " kids=", main.kids_mode,
-		" scenario=", main.SCENARIOS[main.scenario_idx],
+	var vel: Vector3 = main.player.vel
+	print("RACE_STATE speed_kmh=", int(vel.length() * 3.6),
 		" quality=", main.quality.get("name", "?"),
-		" assist=", main.assist_on, " pos=", (main.player.node as Node3D).position)
+		" pos=", (main.player.node as Node3D).position)
 	print("SCREENSHOTS_OK")
 	quit()

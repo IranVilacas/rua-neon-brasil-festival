@@ -1,4 +1,4 @@
-# Rua Neon Brasil — Festival + Modo Família/Kids (PC + Android + Web)
+# Rua Neon Brasil — Festival (PC + Android)
 
 Jogo original de corrida em mundo aberto brasileiro, inspirado no espírito de festival
 de corrida (sem copiar marca, carros, músicas ou assets de nenhum jogo existente).
@@ -9,8 +9,11 @@ Cidade/carros 100% procedurais; abertura e perfil do piloto com o logotipo e a f
 - **Mundo aberto**: cidade noturna densa (240 prédios, letreiros neon brasileiros),
   praia com mar e morro, rodovia costeira com tráfego, montanhas, palco do festival,
   roda-gigante, balões e bandeiras.
-- **Gráficos**: neon com bloom/glow, neblina, tonemap ACES, chuva, spray dos pneus,
-  faróis reais, neon sob o carro (efeitos pesados desligados no celular).
+- **Gráficos (v1.2.0, mais realista)**: texturas procedurais de asfalto/fachadas com
+  janelas acesas, céu procedural, asfalto molhado com poças e reflexos neon
+  simulados, pintura metálica, faróis com cone de luz, sombras, guard-rails,
+  cones, telhados detalhados, bloom/glow, neblina, tonemap ACES, chuva e spray.
+  Compatibility/OpenGL no Android (sem tela preta); presets de qualidade na garagem.
 - **Abertura**: logotipo de Iran Vilacas em tela cheia + "Um jogo de Iran Vilacas";
   na garagem, cartão do piloto com a foto dele. Ícone do app = logotipo.
 - **Ciclo dia/noite** (6 min; tecla **T** avança o horário).
@@ -27,7 +30,7 @@ Cidade/carros 100% procedurais; abertura e perfil do piloto com o logotipo e a f
 - Android: botões de toque na tela (direção, acelerar, freio, N₂O, drift)
 
 ## Builds
-Baixe na aba **Releases** (v1.1.0): Windows (.exe), Linux e Android (.apk, assinatura debug/preview).
+Baixe na aba **Releases** (v1.2.0): Windows (.exe), Linux e Android (.apk, assinatura debug/preview).
 
 ## Rodar do código / gerar build
 1. Instale o Godot 4.3 e os export templates.
@@ -49,37 +52,10 @@ chuva/luzes reduzidas. Menu com fundo sólido e ambiente mais claro: nunca tela 
 Testado rodando de verdade (abertura, garagem e corrida capturados em `screenshots/v101-*.png`)
 antes de exportar o APK assinado (versionCode 2).
 
-## v1.1.0 — Modo Família / Kids (classificação livre)
-Botão **MODO FAMÍLIA / KIDS** na garagem: corrida infantil ensolarada, sem
-colisões violentas/danos, sem cronômetro no **Passeio Livre**, sem compras,
-anúncios ou chat. Logotipo/foto de Iran Vilacas mantidos na abertura/garagem.
 
-- **Protagonistas**: Monster Trucks e SUVs aventura vibrantes (pintura metálica,
-  pneus grandes com cravos, suspensão visível com molas), elétricos futuristas,
-  olhos expressivos, sorriso e bochechas. Centro de gravidade baixo: **não capota**.
-- **3 pistas**: Estrada da Praia, Parque da Floresta e Cidade do Futuro
-  (céu/sol/neblina próprios), poças brilhantes no asfalto molhado, folhagem,
-  flores, arcos arco-íris, poeirinha e confetes.
-- **Jogabilidade infantil**: assistência de direção, travagem inteligente antes
-  das curvas, turbo arco-íris, power-ups (moedas, bolha de sabão protetora,
-  mola, ímã de moedas), rampas com saltos e confetes, buzina (**H** / botão).
-- **Personalização**: cor, adesivo (estrela/coração/raio/arco-íris) e rodas.
-- **QualityManager** (`scripts/quality_manager.gd`): Ultra/Alto (PC) e
-  Balanced/Performance (mobile, alvo 60 FPS) — botão na garagem, salvo no save.
-  Android continua **Compatibility/OpenGL** (sem tela preta).
-- **InputManager** (`scripts/input_manager.gd`): teclado, gamepad, botões de
-  toque grandes nos cantos inferiores e inclinação/giroscópio opcional.
-- **KidsCarController** (`scripts/kids_car_controller.gd`): assistência,
-  travagem inteligente, CG baixo e colisão macia.
-- **Save local** (`user://rua_neon_kids_save.cfg`): moedas, qualidade,
-  assistência, pista e personalização. Nuvem futura só via conta dos pais.
-- **Área dos Pais** com conta de matemática: inclinação on/off e apagar
-  progresso. Privacidade COPPA/GDPR-K/LGPD: nenhum dado pessoal de criança.
-- **Unity URP**: pasta `unity/` com documento de design técnico, árvore
-  `Assets/`, scripts C# comentados (QualityManager, KidsCarController,
-  InputManager, SaveSystem, PowerUpTrigger, ParentalGateUI) e tabela URP
-  PC vs Mobile — arquitetura equivalente para migração futura (UE5/Web idem).
-- **Web**: protótipo jogável Three.js em `web-kids/index.html` (pista
-  ensolarada, Monster Truck, moedas/bolhas, turbo arco-íris, botões de toque,
-  seletor de qualidade, save em localStorage). Abrir via servidor local/CDN.
-- iOS/macOS: exigem build em macOS/Xcode (documentado; não gerado aqui).
+## v1.2.0 — mais realista, sem Modo Família
+A pedido do dono, o Modo Família/Kids foi removido e o foco voltou ao festival
+de corrida adulto, com o visual mais realista possível no Godot Compatibility:
+texturas procedurais, fachadas com janelas, céu procedural, reflexos simulados
+no asfalto molhado, carros mais detalhados e câmera mais baixa.
+Limite honesto: continua indie procedural, não é fotorrealismo AAA/UE5.
