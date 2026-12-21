@@ -1,0 +1,28 @@
+name: Extract source v1.0.1
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract source zip over repository
+        run: |
+          set -euo pipefail
+          test -f rua-neon-brasil-festival-source.zip
+          mkdir -p /tmp/source-v101
+          unzip -q -o rua-neon-brasil-festival-source.zip -d /tmp/source-v101
+          test -f /tmp/source-v101/README.md
+          test -f /tmp/source-v101/project.godot
+          rsync -a --delete --exclude '.git/' --exclude 'rua-neon-brasil-festival-source.zip' --exclude '.github/workflows/extract-source.yml' /tmp/source-v101/ ./
+          rm -f rua-neon-brasil-festival-source.zip .github/workflows/extract-source.yml
+          rmdir .github/workflows .github 2>/dev/null || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Atualiza codigo-fonte para v1.0.1"
+          git push
