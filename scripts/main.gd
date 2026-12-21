@@ -30,6 +30,19 @@ const CAR_DEFS := [
 	{"name": "Fusca Tunado Lenda", "color": Color(0.15,0.65,0.9), "top": 58.0, "accel": 18.0, "grip": 0.76, "price": 10000},
 	{"name": "Caminhonete Agro Diesel", "color": Color(0.35,0.22,0.1), "top": 54.0, "accel": 17.0, "grip": 0.79, "price": 14000},
 ]
+const QualityManager := preload("res://scripts/quality_manager.gd")
+const InputManager := preload("res://scripts/input_manager.gd")
+const KidsCarController := preload("res://scripts/kids_car_controller.gd")
+## Modo Família/Kids: Monster Trucks e SUVs simpáticos, cores vibrantes,
+## sem violência/danos — classificação livre.
+const KIDS_DEFS := [
+	{"name": "Monster Truck Arco-Íris", "color": Color(1.0, 0.35, 0.65), "top": 38.0, "accel": 15.0, "grip": 0.95, "kind": "monster"},
+	{"name": "SUV Solzinho", "color": Color(1.0, 0.75, 0.1), "top": 36.0, "accel": 14.0, "grip": 0.96, "kind": "suv"},
+	{"name": "Monster Truck Oceano", "color": Color(0.1, 0.65, 1.0), "top": 39.0, "accel": 16.0, "grip": 0.94, "kind": "monster"},
+	{"name": "SUV Uva Feliz", "color": Color(0.62, 0.3, 1.0), "top": 37.0, "accel": 14.5, "grip": 0.96, "kind": "suv"},
+	{"name": "Elétrico Futuro Bolt ", "color": Color(0.15, 0.95, 0.9), "top": 40.0, "accel": 18.0, "grip": 0.97, "kind": "electric"},
+	{"name": "SUV Aventura Safari", "color": Color(0.35, 0.8, 0.3), "top": 37.0, "accel": 15.0, "grip": 0.96, "kind": "suv"},
+]
 const STORY := [
 	{"title": "Cap. 1 — Chegada ao Festival", "laps": 2, "reward": 5000},
 	{"title": "Cap. 2 — Rei da Orla", "laps": 3, "reward": 9000},
@@ -77,10 +90,42 @@ var world_env: Environment
 var traffic: Array[Dictionary] = []
 var is_mobile := false
 var splash_ui: CanvasLayer
+# --- Modo Família/Kids ---
+var kids_mode := false
+var quality_idx := 1
+var quality: Dictionary = {}
+var assist_on := true
+var tilt_on := false
+var kids_coins := 0
+var kids_coins_total := 0
+var magnet_timer := 0.0
+var bubble_timer := 0.0
+var player_vy := 0.0
+var player_airborne := false
+var powerups: Array[Dictionary] = []
+var kids_props: Node3D
+var kids_btn: Button
+var quality_btn: Button
+var assist_btn: Button
+var scenario_idx := 0  # 0 Praia, 1 Floresta, 2 Cidade do Futuro
+var scenario_btn: Button
+var kids_paint_idx := -1  # -1 = cor original do carro
+var kids_sticker_idx := 0
+var kids_wheel_idx := 1
+var parental_panel: PanelContainer
+var parental_answer := 0
+var parental_input: LineEdit
+var parental_msg: Label
+var horn_player: AudioStreamPlayer
+const SCENARIOS := ["Estrada da Praia", "Parque da Floresta", "Cidade do Futuro"]
+const STICKERS := ["Estrela", "Coração", " Raio", "Arco-íris"]
 
 func _ready() -> void:
 	# v1.0.1: Compatibility (OpenGL) em tudo — Forward+/Vulkan dava tela preta no Android.
 	is_mobile = OS.has_feature("mobile") or OS.has_feature("android") or OS.has_feature("ios")
+	quality_idx = QualityManager.default_index(is_mobile)
+	tilt_on = is_mobile
+	_load_save()
 	rng.seed = 20261220
 	curve = Curve3D.new()
 	for p in TRACK_POINTS:
@@ -90,10 +135,12 @@ func _ready() -> void:
 	track_length = curve.get_baked_length()
 	_build_environment()
 	_build_city()
+	_build_kids_props()
 	_build_rain()
 	_spawn_cars()
 	_build_audio()
 	_build_ui()
+	_apply_quality()
 	_show_garage(true)
 	_build_splash()
 
@@ -522,7 +569,7 @@ func _place_on_grid(car: Dictionary, _slot: int, lane: float) -> void:
 	var t := _road_transform(8.0)
 	var node: Node3D = car.node
 	node.transform = t.translated_local(Vector3(lane, 0.05, 0))
-	car.heading = atan2(-t.basis.z.x, -t.basis.z.z)
+	car.heading = atan2(t.basis.z.x, t.basis.z.z)
 	last_offset = curve.get_closest_offset(node.position)
 
 func _respawn_player() -> void:
@@ -532,7 +579,7 @@ func _respawn_player() -> void:
 	var off := curve.get_closest_offset(node.position)
 	var t := _road_transform(off)
 	node.transform = t.translated_local(Vector3(0, 0.05, 0))
-	player.heading = atan2(-t.basis.z.x, -t.basis.z.z)
+	player.heading = atan2(t.basis.z.x, t.basis.z.z)
 	player.vel = Vector3.ZERO
 
 # ---------------------------------------------------------------- áudio
@@ -650,6 +697,7 @@ func _build_garage(layer: CanvasLayer) -> void:
 	panel.add_theme_stylebox_override("panel", panel_style)
 	garage_ui.add_child(panel)
 	_build_profile_card(garage_ui)
+	_build_kids_menu(garage_ui)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 6)
 	panel.add_child(box)
@@ -842,6 +890,9 @@ func _show_garage(show: bool) -> void:
 	hud.visible = not show
 
 func _start_race() -> void:
+	if kids_mode:
+		_exit_kids_visuals()
+	kids_mode = false
 	_show_garage(false)
 	race_started = true
 	countdown = 0.01 if mode == "livre" else 3.99
@@ -878,11 +929,12 @@ func _physics_process(delta: float) -> void:
 			hud_msg.text = ""
 		return
 	race_time += delta
-	_update_day_night(delta)
+	if not kids_mode:
+		_update_day_night(delta)
 	_update_traffic(delta)
 	_drive_player(delta)
 	_update_event(delta)
-	if mode != "livre":
+	if mode != "livre" and not kids_mode:
 		for r in rivals:
 			_update_rival(r, delta)
 	_update_race_state()
@@ -895,15 +947,27 @@ func _drive_player(delta: float) -> void:
 	var engine_bonus: float = [0.82, 1.0, 1.22][tuning.engine]
 	var top: float = def.top * engine_bonus
 	var accel: float = def.accel * engine_bonus
-	var throttle := Input.get_action_strength("accelerate")
-	var brake := Input.get_action_strength("brake")
-	var steer := Input.get_action_strength("steer_left") - Input.get_action_strength("steer_right")
-	var handbrake := Input.is_action_pressed("handbrake")
+	if kids_mode:
+		top = minf(top, 38.0)
+		accel = minf(accel, 16.0)
 	var forward := Vector3(sin(player.heading), 0, cos(player.heading)) * -1.0
 	var vel: Vector3 = player.vel
+	var off_early := curve.get_closest_offset(node.position)
+	var drive := InputManager.drive_input(tilt_on)
+	var throttle: float = drive.throttle
+	var brake: float = drive.brake
+	var steer: float = drive.steer
+	var handbrake: bool = drive.handbrake and not kids_mode
+	if kids_mode and assist_on:
+		var t_here := _road_transform(off_early)
+		var lateral := (node.position - t_here.origin).dot(t_here.basis.x)
+		steer = KidsCarController.assist_steer(steer, player.heading, -t_here.basis.z, lateral)
+		var ahead := _road_transform(fmod(off_early + 55.0, track_length))
+		var bend := ahead.basis.z.angle_to(t_here.basis.z)
+		brake = maxf(brake, KidsCarController.smart_brake(absf(vel.dot(forward)), bend))
 	var fwd_speed := vel.dot(forward)
 	# Nitro.
-	var using_nitro: bool = Input.is_action_pressed("nitro") and player.nitro > 0.01 and throttle > 0.1
+	var using_nitro: bool = bool(drive.nitro) and player.nitro > 0.01 and throttle > 0.1
 	if using_nitro:
 		player.nitro = maxf(0.0, player.nitro - delta * 0.32)
 		vel += forward * 26.0 * delta
@@ -939,20 +1003,36 @@ func _drive_player(delta: float) -> void:
 	var off := curve.get_closest_offset(node.position)
 	var dist := curve.sample_baked(off).distance_to(node.position)
 	if dist > ROAD_HALF + 1.5:
-		vel *= pow(0.16, delta)
+		vel *= pow(0.45 if kids_mode else 0.16, delta)
 	# Colisão simples com rivais.
 	for r in rivals:
 		var rp: Vector3 = (r.node as Node3D).position
 		var diff := node.position - rp
 		diff.y = 0
 		if diff.length() < 3.4 and diff.length() > 0.01:
-			vel += diff.normalized() * 9.0 * delta * 10.0
-			vel *= 0.94
+			if kids_mode:
+				vel = KidsCarController.soft_bounce(vel, diff)
+			else:
+				vel += diff.normalized() * 9.0 * delta * 10.0
+				vel *= 0.94
 	player.vel = vel
 	node.position += vel * delta
-	node.position.y = 0.05
+	if kids_mode:
+		_update_kids_physics(delta, vel)
+	else:
+		node.position.y = 0.05
 	node.rotation = Vector3(0, player.heading, 0)
-	node.rotate_object_local(Vector3.FORWARD, -player.steer_visual * speed01 * 0.05)
+	var roll: float = -player.steer_visual * speed01 * 0.05
+	if kids_mode:
+		roll = KidsCarController.clamp_roll(roll)  # centro de gravidade baixo: não capota
+	node.rotate_object_local(Vector3.FORWARD, roll)
+	if kids_mode and Input.is_action_just_pressed("horn"):
+		_honk()
+	if kids_mode:
+		var trail := node.get_meta("rainbow_trail") as GPUParticles3D
+		if trail:
+			trail.emitting = using_nitro
+		_update_powerups(delta)
 	# Rodas giram e esterçam.
 	var wheels: Array = node.get_meta("wheels")
 	for i in wheels.size():
@@ -1028,11 +1108,13 @@ func _player_position() -> int:
 func _update_hud() -> void:
 	var speed := (player.vel as Vector3).length() * 3.6
 	hud_speed.text = "%d km/h" % int(speed)
-	hud_lap.text = ("MUNDO LIVRE" if mode == "livre" else "DRIFT %d pts · %.0fs" % [int(drift_score), event_timer] if mode == "drift" else "TOP %.0f km/h · %.0fs" % [top_speed_run, event_timer] if mode == "velocidade" else "VOLTA %d/%d" % [mini(lap, total_laps), total_laps])
-	hud_pos.text = "%dº" % _player_position()
+	hud_lap.text = ("FAMÍLIA · %d moedas" % kids_coins if kids_mode else "MUNDO LIVRE" if mode == "livre" else "DRIFT %d pts · %.0fs" % [int(drift_score), event_timer] if mode == "drift" else "TOP %.0f km/h · %.0fs" % [top_speed_run, event_timer] if mode == "velocidade" else "VOLTA %d/%d" % [mini(lap, total_laps), total_laps])
+	hud_pos.text = "BOLHA" if kids_mode and bubble_timer > 0.0 else "IMA" if kids_mode and magnet_timer > 0.0 else "KIDS" if kids_mode else "%dº" % _player_position()
 	hud_nitro.value = player.nitro * 100.0
 
 func _unhandled_input(event: InputEvent) -> void:
+	if kids_mode and race_started and event is InputEventKey and event.pressed and event.keycode == KEY_H:
+		_honk()
 	if event is InputEventKey and event.pressed and event.keycode == KEY_T:
 		day_t = fmod(day_t + 0.25, 1.0)
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE and race_started:
@@ -1040,6 +1122,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if finished and event is InputEventKey and event.pressed and (event.keycode == KEY_ENTER or event.keycode == KEY_ESCAPE):
 		race_started = false
 		engine_audio.stop()
+		if kids_mode:
+			_exit_kids_visuals()
+			kids_mode = false
 		_show_garage(true)
 		_place_on_grid(player, 0, -4.5)
 		for i in rivals.size():
@@ -1194,7 +1279,7 @@ func _add_touch_controls() -> void:
 	# Botões de toque (Android): segurar = ação pressionada.
 	var defs := [["◀", "steer_left", Vector2(30, -260)], ["▶", "steer_right", Vector2(190, -260)],
 		["FREIO", "brake", Vector2(-520, -260)], ["N2O", "nitro", Vector2(-360, -420)],
-		["ACELERAR", "accelerate", Vector2(-210, -260)], ["DRIFT", "handbrake", Vector2(-520, -420)]]
+		["ACELERAR", "accelerate", Vector2(-210, -260)], ["DRIFT", "handbrake", Vector2(-520, -420)], ["", "horn", Vector2(-360, -260)]]
 	for d in defs:
 		var b := Button.new()
 		b.text = d[0]
@@ -1210,3 +1295,788 @@ func _add_touch_controls() -> void:
 			b.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 		b.position = d[2]
 		hud.add_child(b)
+
+# ---------------------------------------------------------------- Modo Família/Kids
+## Classificação livre: sem colisões violentas/danos, sem cronômetro no
+## Free Roam, sem compras/anúncios/chat. Save local (nuvem documentada
+## no README; privacidade COPPA/GDPR-K/LGPD, controle parental).
+
+func _save_path() -> String:
+	return "user://rua_neon_kids_save.cfg"
+
+func _load_save() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load(_save_path()) == OK:
+		kids_coins_total = int(cfg.get_value("kids", "coins_total", 0))
+		quality_idx = clampi(int(cfg.get_value("settings", "quality", quality_idx)), 0, 3)
+		assist_on = bool(cfg.get_value("settings", "assist", true))
+		tilt_on = bool(cfg.get_value("settings", "tilt", tilt_on))
+		scenario_idx = clampi(int(cfg.get_value("kids", "scenario", 0)), 0, 2)
+		kids_paint_idx = int(cfg.get_value("kids", "paint", -1))
+		kids_sticker_idx = clampi(int(cfg.get_value("kids", "sticker", 0)), 0, 3)
+		kids_wheel_idx = clampi(int(cfg.get_value("kids", "wheels", 1)), 0, 2)
+
+func _save_game() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("kids", "coins_total", kids_coins_total)
+	cfg.set_value("settings", "quality", quality_idx)
+	cfg.set_value("settings", "assist", assist_on)
+	cfg.set_value("settings", "tilt", tilt_on)
+	cfg.set_value("kids", "scenario", scenario_idx)
+	cfg.set_value("kids", "paint", kids_paint_idx)
+	cfg.set_value("kids", "sticker", kids_sticker_idx)
+	cfg.set_value("kids", "wheels", kids_wheel_idx)
+	cfg.save(_save_path())
+
+func _apply_quality() -> void:
+	quality = QualityManager.apply_preset(quality_idx, world_env, sun, get_viewport())
+	if rain:
+		rain.amount = int(quality.get("rain", 700))
+	if quality_btn:
+		quality_btn.text = "Qualidade: " + QualityManager.preset_name(quality_idx)
+
+func _build_kids_menu(parent: Control) -> void:
+	# Botões grandes e coloridos (criança + toque) no canto inferior direito.
+	var box := VBoxContainer.new()
+	box.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	box.position = Vector2(-472, -452)
+	box.custom_minimum_size = Vector2(448, 428)
+	box.add_theme_constant_override("separation", 8)
+	parent.add_child(box)
+	kids_btn = Button.new()
+	kids_btn.text = "MODO FAMÍLIA / KIDS"
+	kids_btn.add_theme_font_size_override("font_size", 34)
+	kids_btn.custom_minimum_size = Vector2(448, 74)
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color(1.0, 0.45, 0.7)
+	st.border_color = Color(1.0, 0.85, 0.2)
+	st.set_border_width_all(4)
+	st.set_corner_radius_all(22)
+	kids_btn.add_theme_stylebox_override("normal", st)
+	kids_btn.add_theme_stylebox_override("hover", st)
+	kids_btn.add_theme_stylebox_override("pressed", st)
+	kids_btn.pressed.connect(_start_kids)
+	box.add_child(kids_btn)
+	scenario_btn = Button.new()
+	scenario_btn.add_theme_font_size_override("font_size", 26)
+	scenario_btn.custom_minimum_size = Vector2(448, 52)
+	scenario_btn.pressed.connect(func() -> void:
+		scenario_idx = wrapi(scenario_idx + 1, 0, 3)
+		_refresh_scenario_btn()
+		_save_game())
+	box.add_child(scenario_btn)
+	var custom_row := HBoxContainer.new()
+	custom_row.add_theme_constant_override("separation", 8)
+	box.add_child(custom_row)
+	for spec in [["Cor", "paint"], ["Adesivo", "sticker"], ["Rodas", "wheels"]]:
+		var cb := Button.new()
+		cb.text = spec[0]
+		cb.add_theme_font_size_override("font_size", 23)
+		cb.custom_minimum_size = Vector2(144, 52)
+		var what: String = spec[1]
+		cb.pressed.connect(func() -> void: _cycle_custom(what))
+		custom_row.add_child(cb)
+	quality_btn = Button.new()
+	quality_btn.add_theme_font_size_override("font_size", 24)
+	quality_btn.custom_minimum_size = Vector2(448, 48)
+	quality_btn.pressed.connect(func() -> void:
+		quality_idx = wrapi(quality_idx + 1, 0, 4)
+		_apply_quality()
+		_save_game())
+	box.add_child(quality_btn)
+	assist_btn = Button.new()
+	assist_btn.add_theme_font_size_override("font_size", 24)
+	assist_btn.custom_minimum_size = Vector2(448, 48)
+	assist_btn.pressed.connect(func() -> void:
+		assist_on = not assist_on
+		_refresh_assist_btn()
+		_save_game())
+	box.add_child(assist_btn)
+	var parental_btn := Button.new()
+	parental_btn.text = "Área dos Pais"
+	parental_btn.add_theme_font_size_override("font_size", 24)
+	parental_btn.custom_minimum_size = Vector2(448, 48)
+	parental_btn.pressed.connect(_open_parental)
+	box.add_child(parental_btn)
+	var note := Label.new()
+	note.text = "Kids: sem compras/anúncios · save local · %d" % kids_coins_total
+	note.add_theme_font_size_override("font_size", 19)
+	note.add_theme_color_override("font_color", Color(0.75, 0.95, 1.0))
+	box.add_child(note)
+	_refresh_assist_btn()
+	_refresh_scenario_btn()
+	_build_parental_panel(parent)
+
+func _refresh_scenario_btn() -> void:
+	if scenario_btn:
+		scenario_btn.text = "Pista: " + SCENARIOS[scenario_idx]
+
+func _cycle_custom(what: String) -> void:
+	match what:
+		"paint": kids_paint_idx = wrapi(kids_paint_idx + 1, -1, 7)
+		"sticker": kids_sticker_idx = wrapi(kids_sticker_idx + 1, 0, 4)
+		"wheels": kids_wheel_idx = wrapi(kids_wheel_idx + 1, 0, 3)
+	_save_game()
+
+func _refresh_assist_btn() -> void:
+	if assist_btn:
+		assist_btn.text = "Assistência de direção: " + ("LIGADA " if assist_on else "desligada")
+
+func _build_kids_props() -> void:
+	# Cenário ensolarado do modo Kids (visível só nele): poças brilhantes no
+	# asfalto molhado, árvores/folhagem, flores, arcos arco-íris e rampas.
+	kids_props = Node3D.new()
+	kids_props.visible = false
+	add_child(kids_props)
+	var puddle := _mat(Color(0.45, 0.75, 1.0), 0.08, 0.55)
+	var trunk := _mat(Color(0.35, 0.22, 0.12), 0.9)
+	var leaf_mats := [_mat(Color(0.15, 0.6, 0.25), 0.85), _mat(Color(0.25, 0.75, 0.3), 0.85),
+		_mat(Color(0.1, 0.5, 0.35), 0.85)]
+	for i in 46:
+		var t := _road_transform(rng.randf() * track_length)
+		var p := MeshInstance3D.new()
+		var cyl := CylinderMesh.new()
+		cyl.top_radius = rng.randf_range(1.6, 3.6)
+		cyl.bottom_radius = cyl.top_radius
+		cyl.height = 0.04
+		cyl.material = puddle
+		p.mesh = cyl
+		p.transform = t.translated_local(Vector3(rng.randf_range(-7, 7), 0.1, rng.randf_range(-4, 4)))
+		kids_props.add_child(p)
+	for i in 90:
+		var t := _road_transform(rng.randf() * track_length)
+		var side := 1.0 if i % 2 == 0 else -1.0
+		var base := t.translated_local(Vector3(side * rng.randf_range(16, 34), 0, rng.randf_range(-10, 10)))
+		var trunk_mi := _box(kids_props, Vector3(0.55, 3.4, 0.55), Vector3.ZERO, trunk)
+		trunk_mi.transform = base.translated_local(Vector3(0, 1.7, 0))
+		for j in 3:
+			var crown := MeshInstance3D.new()
+			var sm := SphereMesh.new()
+			sm.radius = rng.randf_range(1.7, 2.6)
+			sm.height = sm.radius * 2.0
+			sm.material = leaf_mats[j % leaf_mats.size()]
+			crown.mesh = sm
+			crown.transform = base.translated_local(Vector3(rng.randf_range(-1, 1), 4.4 + j * 0.9, rng.randf_range(-1, 1)))
+			kids_props.add_child(crown)
+		for j in 4:
+			var flower := MeshInstance3D.new()
+			var fm := SphereMesh.new()
+			fm.radius = 0.28
+			fm.height = 0.56
+			fm.material = _mat(NEON_COLORS[(i + j) % NEON_COLORS.size()], 0.5, 0.0, 0.5)
+			flower.mesh = fm
+			flower.transform = base.translated_local(Vector3(rng.randf_range(-3, 3), 0.35, rng.randf_range(-3, 3)))
+			kids_props.add_child(flower)
+	# Arcos arco-íris sobre a pista.
+	for k in 5:
+		var t := _road_transform(track_length * (0.08 + k * 0.19))
+		for band in 5:
+			var arc := MeshInstance3D.new()
+			var torus := TorusMesh.new()
+			torus.inner_radius = 13.5 - band * 0.85
+			torus.outer_radius = 14.3 - band * 0.85
+			torus.material = _mat([Color(1, 0.25, 0.3), Color(1, 0.6, 0.1), Color(1, 0.9, 0.2),
+				Color(0.25, 0.85, 0.4), Color(0.25, 0.55, 1.0)][band], 0.45, 0.0, 0.7)
+			arc.mesh = torus
+			arc.transform = t.translated_local(Vector3(0, 0.4, 0))
+			kids_props.add_child(arc)
+	_build_powerups()
+
+func _build_powerups() -> void:
+	# Moedas, bolhas de sabão, molas e ímã de moedas ao longo da pista + rampas.
+	powerups.clear()
+	var kinds := ["coin", "coin", "bubble", "coin", "spring", "coin", "magnet", "coin"]
+	for i in 64:
+		var kind: String = kinds[i % kinds.size()]
+		var t := _road_transform(track_length * float(i) / 64.0 + 14.0)
+		var node := Node3D.new()
+		node.transform = t.translated_local(Vector3(sin(i * 1.7) * 5.5, 1.15, 0))
+		match kind:
+			"coin":
+				var mi := MeshInstance3D.new()
+				var cyl := CylinderMesh.new()
+				cyl.top_radius = 0.75
+				cyl.bottom_radius = 0.75
+				cyl.height = 0.16
+				cyl.material = _mat(Color(1.0, 0.8, 0.15), 0.25, 0.85, 1.2)
+				mi.mesh = cyl
+				mi.rotation.x = PI / 2.0
+				node.add_child(mi)
+			"bubble":
+				var mi := MeshInstance3D.new()
+				var sm := SphereMesh.new()
+				sm.radius = 0.95
+				sm.height = 1.9
+				sm.material = _mat(Color(0.65, 0.9, 1.0, 0.35), 0.1, 0.2, 0.8)
+				mi.mesh = sm
+				node.add_child(mi)
+			"spring":
+				for j in 4:
+					var mi := MeshInstance3D.new()
+					var torus := TorusMesh.new()
+					torus.inner_radius = 0.55
+					torus.outer_radius = 0.85
+					torus.material = _mat(Color(1.0, 0.4, 0.75), 0.4, 0.3, 0.7)
+					mi.mesh = torus
+					mi.rotation.x = PI / 2.0
+					mi.position.y = -0.7 + j * 0.45
+					node.add_child(mi)
+			"magnet":
+				var mi := MeshInstance3D.new()
+				var torus := TorusMesh.new()
+				torus.inner_radius = 0.55
+				torus.outer_radius = 1.0
+				torus.material = _mat(Color(0.95, 0.15, 0.2), 0.35, 0.4, 0.6)
+				mi.mesh = torus
+				node.add_child(mi)
+				_box(node, Vector3(0.45, 0.7, 0.45), Vector3(-0.78, -0.55, 0), _mat(Color.WHITE, 0.4))
+				_box(node, Vector3(0.45, 0.7, 0.45), Vector3(0.78, -0.55, 0), _mat(Color.WHITE, 0.4))
+		kids_props.add_child(node)
+		powerups.append({"kind": kind, "node": node, "taken": false,
+			"home": node.position, "phase": rng.randf() * TAU})
+	# Rampas coloridas para saltos com confetes (sem dano na aterrissagem).
+	for k in 6:
+		var t := _road_transform(track_length * (0.05 + k * 0.16))
+		var ramp := _box(kids_props, Vector3(7.0, 0.35, 9.0), Vector3.ZERO,
+			_mat([Color(1, 0.5, 0.15), Color(0.2, 0.8, 1.0), Color(1, 0.35, 0.7)][k % 3], 0.5, 0.0, 0.5))
+		ramp.transform = t.translated_local(Vector3(0, 0.85, 0))
+		ramp.rotate_object_local(Vector3.RIGHT, -0.21)
+		powerups.append({"kind": "ramp", "node": ramp, "taken": false,
+			"home": ramp.position, "phase": 0.0})
+
+func _make_kids_car(def: Dictionary, paint: Color) -> Node3D:
+	# Monster Truck / SUV simpático: pintura metálica vibrante, pneus grandes
+	# com cravos, suspensão visível (molas), olhos expressivos e sorriso.
+	# Visual alto, mas física com centro de gravidade baixo (não capota).
+	var car := Node3D.new()
+	var monster: bool = str(def.get("kind", "suv")) == "monster"
+	var lift := 1.05 if monster else 0.42 if str(def.get("kind", "")) == "electric" else 0.62
+	var body_mat := StandardMaterial3D.new()
+	body_mat.albedo_color = paint
+	body_mat.metallic = 0.65
+	body_mat.roughness = 0.22
+	var dark := _mat(Color(0.1, 0.1, 0.14), 0.5, 0.3)
+	var glass := _mat(Color(0.55, 0.85, 1.0), 0.15, 0.4)
+	var chrome := _mat(Color(0.85, 0.9, 0.95), 0.12, 1.0)
+	_box(car, Vector3(2.25, 0.85, 4.7), Vector3(0, lift + 0.45, 0), body_mat)
+	_box(car, Vector3(2.05, 0.95, 2.3), Vector3(0, lift + 1.25, 0.25), glass)
+	_box(car, Vector3(2.15, 0.22, 2.45), Vector3(0, lift + 1.82, 0.25), body_mat)
+	_box(car, Vector3(2.3, 0.5, 0.55), Vector3(0, lift + 0.25, -2.4), body_mat)
+	_box(car, Vector3(0.55, 0.12, 4.75), Vector3(0, lift + 0.92, 0), _mat(Color.WHITE, 0.3, 0.4))
+	# Olhos expressivos no para-brisa + sorriso no para-choque.
+	for sx in [-0.52, 0.52]:
+		var eye := MeshInstance3D.new()
+		var sm := SphereMesh.new()
+		sm.radius = 0.34
+		sm.height = 0.68
+		sm.material = _mat(Color.WHITE, 0.25)
+		eye.mesh = sm
+		eye.position = Vector3(sx, lift + 1.38, -0.95)
+		car.add_child(eye)
+		var pupil := MeshInstance3D.new()
+		var pm := SphereMesh.new()
+		pm.radius = 0.16
+		pm.height = 0.32
+		pm.material = _mat(Color(0.05, 0.05, 0.1), 0.3)
+		pupil.mesh = pm
+		pupil.position = Vector3(sx, lift + 1.42, -1.26)
+		car.add_child(pupil)
+		var shine := MeshInstance3D.new()
+		var shm := SphereMesh.new()
+		shm.radius = 0.06
+		shm.height = 0.12
+		shm.material = _mat(Color.WHITE, 0.2, 0.0, 2.0)
+		shine.mesh = shm
+		shine.position = Vector3(sx + 0.07, lift + 1.52, -1.38)
+		car.add_child(shine)
+		# Bochecha rosada.
+		var cheek := MeshInstance3D.new()
+		var cm := SphereMesh.new()
+		cm.radius = 0.2
+		cm.height = 0.4
+		cm.material = _mat(Color(1.0, 0.55, 0.7), 0.6)
+		cheek.mesh = cm
+		cheek.scale = Vector3(1, 0.7, 0.4)
+		cheek.position = Vector3(sx * 1.75, lift + 0.62, -2.62)
+		car.add_child(cheek)
+	for i in 5:
+		var ang := -0.7 + i * 0.35
+		_box(car, Vector3(0.22, 0.14, 0.1), Vector3(sin(ang) * 0.85, lift + 0.28 - cos(ang) * 0.22, -2.7),
+			_mat(Color(0.08, 0.08, 0.12), 0.5))
+	# Luzes do teto coloridas + bandeirinha.
+	for i in 4:
+		_box(car, Vector3(0.32, 0.22, 0.22), Vector3(-0.75 + i * 0.5, lift + 2.02, -0.75),
+			_mat(NEON_COLORS[i % NEON_COLORS.size()], 0.35, 0.0, 2.2))
+	_box(car, Vector3(0.06, 1.1, 0.06), Vector3(0.95, lift + 2.3, 1.9), chrome)
+	_box(car, Vector3(0.75, 0.45, 0.05), Vector3(1.32, lift + 2.65, 1.9),
+		_mat(Color(0.15, 0.8, 0.35), 0.6, 0.0, 0.4))
+	# Faróis simpáticos + lanternas.
+	for sx in [-0.8, 0.8]:
+		_box(car, Vector3(0.5, 0.3, 0.12), Vector3(sx, lift + 0.55, -2.7),
+			_mat(Color(1.0, 0.95, 0.7), 0.25, 0.0, 3.0))
+		_box(car, Vector3(0.5, 0.26, 0.12), Vector3(sx, lift + 0.6, 2.42),
+			_mat(Color(1.0, 0.2, 0.3), 0.25, 0.0, 2.2))
+	# Rodas grandes com cravos + suspensão visível (amortecedor + mola).
+	var wheels: Array[Node3D] = []
+	var tire := _mat(Color(0.04, 0.04, 0.06), 0.9)
+	var wr: float = (0.78 if monster else 0.56) * [0.88, 1.0, 1.18][kids_wheel_idx]
+	for wp in [Vector3(-1.12, wr, -1.55), Vector3(1.12, wr, -1.55),
+			Vector3(-1.12, wr, 1.6), Vector3(1.12, wr, 1.6)]:
+		var pivot := Node3D.new()
+		pivot.position = wp
+		car.add_child(pivot)
+		var tire_mi := MeshInstance3D.new()
+		var torus := TorusMesh.new()
+		torus.inner_radius = wr * 0.55
+		torus.outer_radius = wr
+		torus.material = tire
+		tire_mi.mesh = torus
+		tire_mi.rotation.y = PI / 2.0
+		pivot.add_child(tire_mi)
+		for tread in 12:
+			var a := tread * TAU / 12.0
+			var block := _box(pivot, Vector3(0.42, 0.18, 0.3),
+				Vector3(0, sin(a) * wr, cos(a) * wr), tire)
+			block.rotation.x = -a
+		var hub := MeshInstance3D.new()
+		var hc := CylinderMesh.new()
+		hc.top_radius = wr * 0.42
+		hc.bottom_radius = wr * 0.42
+		hc.height = 0.46
+		hc.material = chrome
+		hub.mesh = hc
+		hub.rotation.z = PI / 2.0
+		pivot.add_child(hub)
+		wheels.append(pivot)
+		# Suspensão: braço + mola helicoidal visível até a carroceria.
+		var sx := signf(wp.x)
+		var arm := _box(car, Vector3(0.85, 0.14, 0.2), Vector3(wp.x - sx * 0.45, wr + 0.1, wp.z), dark)
+		arm.rotation.z = sx * 0.35
+		for j in 4:
+			var coil := MeshInstance3D.new()
+			var ct := TorusMesh.new()
+			ct.inner_radius = 0.16
+			ct.outer_radius = 0.26
+			ct.material = _mat(Color(1.0, 0.75, 0.15), 0.35, 0.7)
+			coil.mesh = ct
+			coil.rotation.x = PI / 2.0
+			coil.position = Vector3(wp.x - sx * 0.55, wr + 0.3 + j * 0.24, wp.z)
+			car.add_child(coil)
+	car.set_meta("wheels", wheels)
+	# Adesivo personalizável nas portas + faixa neon do elétrico futurista.
+	for sx in [-1.16, 1.16]:
+		match kids_sticker_idx:
+			0:
+				var star := _box(car, Vector3(0.06, 0.62, 0.62), Vector3(sx, lift + 0.55, 0.2), _mat(Color(1, 0.85, 0.15), 0.4, 0.3, 0.8))
+				star.rotation.x = PI / 4.0
+			1:
+				for dx in [-0.18, 0.18]:
+					var lobe := MeshInstance3D.new()
+					var lm := SphereMesh.new()
+					lm.radius = 0.24
+					lm.height = 0.48
+					lm.material = _mat(Color(1, 0.35, 0.6), 0.45, 0.0, 0.6)
+					lobe.mesh = lm
+					lobe.scale = Vector3(0.3, 1, 1)
+					lobe.position = Vector3(sx, lift + 0.72, 0.2 + dx)
+					car.add_child(lobe)
+				var tip := _box(car, Vector3(0.06, 0.5, 0.5), Vector3(sx, lift + 0.38, 0.2), _mat(Color(1, 0.35, 0.6), 0.45, 0.0, 0.6))
+				tip.rotation.x = PI / 4.0
+			2:
+				var bolt1 := _box(car, Vector3(0.06, 0.75, 0.3), Vector3(sx, lift + 0.62, 0.12), _mat(Color(1, 0.9, 0.15), 0.35, 0.3, 1.0))
+				bolt1.rotation.x = 0.5
+				var bolt2 := _box(car, Vector3(0.06, 0.65, 0.28), Vector3(sx, lift + 0.35, 0.34), _mat(Color(1, 0.9, 0.15), 0.35, 0.3, 1.0))
+				bolt2.rotation.x = 0.5
+			_:
+				for band in 3:
+					var arc := MeshInstance3D.new()
+					var tm := TorusMesh.new()
+					tm.inner_radius = 0.34 - band * 0.1
+					tm.outer_radius = 0.44 - band * 0.1
+					tm.material = _mat([Color(1, 0.3, 0.4), Color(1, 0.85, 0.2), Color(0.3, 0.6, 1)][band], 0.45, 0.0, 0.7)
+					arc.mesh = tm
+					arc.rotation.y = PI / 2.0
+					arc.position = Vector3(sx, lift + 0.45, 0.2)
+					car.add_child(arc)
+	if str(def.get("kind", "")) == "electric":
+		for sx in [-1.14, 1.14]:
+			_box(car, Vector3(0.05, 0.14, 4.2), Vector3(sx, lift + 0.18, 0), _mat(Color(0.2, 0.95, 1.0), 0.3, 0.2, 2.4))
+	# Turbo arco-íris: cones coloridos + rastro de partículas arco-íris.
+	var flames: Array[Node3D] = []
+	for i in 3:
+		var flame := MeshInstance3D.new()
+		var cone := CylinderMesh.new()
+		cone.top_radius = 0.03
+		cone.bottom_radius = 0.2
+		cone.height = 1.7
+		cone.material = _mat([Color(1, 0.3, 0.4), Color(1, 0.85, 0.2), Color(0.3, 0.7, 1.0)][i], 0.3, 0.0, 3.5)
+		flame.mesh = cone
+		flame.position = Vector3(-0.55 + i * 0.55, lift + 0.3, 3.2)
+		flame.rotation.x = -PI / 2.0
+		flame.visible = false
+		car.add_child(flame)
+		flames.append(flame)
+	car.set_meta("flames", flames)
+	var trail := _make_rainbow_particles(90)
+	trail.position = Vector3(0, lift + 0.35, 2.6)
+	trail.emitting = false
+	car.add_child(trail)
+	car.set_meta("rainbow_trail", trail)
+	# Poeirinha simpática dos pneus.
+	var spray := GPUParticles3D.new()
+	spray.amount = 40
+	spray.lifetime = 0.7
+	spray.local_coords = false
+	var spm := ParticleProcessMaterial.new()
+	spm.direction = Vector3(0, 0.5, 1)
+	spm.spread = 26.0
+	spm.initial_velocity_min = 2.0
+	spm.initial_velocity_max = 5.0
+	spm.gravity = Vector3(0, -2.0, 0)
+	spray.process_material = spm
+	var puff := SphereMesh.new()
+	puff.radius = 0.12
+	puff.height = 0.24
+	puff.material = _mat(Color(0.95, 0.88, 0.7, 0.35), 0.6)
+	spray.draw_pass_1 = puff
+	spray.position = Vector3(0, 0.3, 2.3)
+	car.add_child(spray)
+	car.set_meta("spray", spray)
+	# Bolha de sabão protetora (power-up).
+	var bubble := MeshInstance3D.new()
+	var bm := SphereMesh.new()
+	bm.radius = 2.6
+	bm.height = 5.2
+	bm.material = _mat(Color(0.7, 0.92, 1.0, 0.16), 0.1, 0.2, 0.12)
+	bubble.mesh = bm
+	bubble.position = Vector3(0, lift + 0.8, 0)
+	bubble.visible = false
+	car.add_child(bubble)
+	car.set_meta("bubble_shield", bubble)
+	var under := OmniLight3D.new()
+	under.visible = false
+	car.add_child(under)
+	car.set_meta("underglow", under)
+	return car
+
+func _make_rainbow_particles(amount: int) -> GPUParticles3D:
+	var p := GPUParticles3D.new()
+	p.amount = maxi(8, int(amount * float(quality.get("particles", 0.75))))
+	p.lifetime = 0.85
+	p.local_coords = false
+	var pm := ParticleProcessMaterial.new()
+	pm.direction = Vector3(0, 0.25, 1)
+	pm.spread = 20.0
+	pm.initial_velocity_min = 4.0
+	pm.initial_velocity_max = 9.0
+	pm.gravity = Vector3(0, 1.5, 0)
+	pm.scale_min = 0.7
+	pm.scale_max = 1.4
+	var grad := Gradient.new()
+	grad.set_color(0, Color(1, 0.3, 0.4))
+	grad.add_point(0.35, Color(1, 0.85, 0.2))
+	grad.add_point(0.65, Color(0.3, 0.9, 0.45))
+	grad.set_color(1, Color(0.35, 0.55, 1.0, 0.0))
+	var ramp := GradientTexture1D.new()
+	ramp.gradient = grad
+	pm.color_ramp = ramp
+	p.process_material = pm
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.22, 0.22)
+	var qmat := StandardMaterial3D.new()
+	qmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	qmat.vertex_color_use_as_albedo = true
+	qmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	qmat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	quad.material = qmat
+	p.draw_pass_1 = quad
+	return p
+
+func _confetti_burst(pos: Vector3) -> void:
+	var p := _make_rainbow_particles(70)
+	p.one_shot = true
+	p.explosiveness = 0.92
+	p.lifetime = 1.15
+	var pm := p.process_material as ParticleProcessMaterial
+	pm.direction = Vector3(0, 1, 0)
+	pm.spread = 55.0
+	pm.initial_velocity_min = 5.0
+	pm.initial_velocity_max = 11.0
+	pm.gravity = Vector3(0, -7.0, 0)
+	p.position = pos + Vector3(0, 1.2, 0)
+	add_child(p)
+	p.emitting = true
+	get_tree().create_timer(1.6).timeout.connect(p.queue_free)
+
+func _start_kids() -> void:
+	kids_mode = true
+	mode = "kids"
+	kids_coins = 0
+	magnet_timer = 0.0
+	bubble_timer = 0.0
+	player_vy = 0.0
+	player_airborne = false
+	# Troca para Monster Truck/SUV simpático (pela escolha da garagem).
+	var old: Node3D = player.node
+	old.queue_free()
+	var def: Dictionary = KIDS_DEFS[tuning.car % KIDS_DEFS.size()]
+	var node := _make_kids_car(def, def.color if kids_paint_idx < 0 else _paint_color(kids_paint_idx))
+	add_child(node)
+	player.node = node
+	player.def = def
+	player.vel = Vector3.ZERO
+	player.nitro = 1.0
+	# Mundo ensolarado e amigável; rivais/tráfego somem (sem competição).
+	for r in rivals:
+		(r.node as Node3D).visible = false
+	for t in traffic:
+		(t.node as Node3D).visible = false
+	kids_props.visible = true
+	for pu in powerups:
+		pu.taken = false
+		(pu.node as Node3D).visible = true
+		(pu.node as Node3D).position = pu.home
+	if rain:
+		rain.emitting = false
+	if world_env:
+		world_env.background_color = Color(0.42, 0.72, 0.98)
+		world_env.ambient_light_color = Color(0.85, 0.9, 1.0)
+		world_env.ambient_light_energy = 0.72
+		world_env.tonemap_exposure = 0.82
+		world_env.fog_density = 0.0011
+		world_env.fog_light_color = Color(0.75, 0.85, 0.98)
+		world_env.glow_intensity = 0.25
+	if sun:
+		sun.light_color = Color(1.0, 0.94, 0.8)
+		sun.light_energy = 1.05
+		sun.rotation_degrees = Vector3(-55, -35, 0)
+	_show_garage(false)
+	race_started = true
+	countdown = 0.0
+	finished = false
+	lap = 1
+	player_progress = 0.0
+	_place_on_grid(player, 0, -4.5)
+	_apply_scenario()
+	hud_msg.text = "PASSEIO LIVRE — %s\nSem cronômetro! Colete moedas · H = buzina " % SCENARIOS[scenario_idx]
+	get_tree().create_timer(3.2).timeout.connect(func() -> void:
+		if kids_mode:
+			hud_msg.text = "")
+	engine_audio.play()
+
+func _exit_kids_visuals() -> void:
+	for r in rivals:
+		(r.node as Node3D).visible = true
+	for t in traffic:
+		(t.node as Node3D).visible = true
+	if kids_props:
+		kids_props.visible = false
+	if rain:
+		rain.emitting = true
+	if world_env:
+		world_env.background_color = Color(0.04, 0.06, 0.13)
+		world_env.ambient_light_color = Color(0.34, 0.4, 0.58)
+		world_env.fog_light_color = Color(0.07, 0.1, 0.2)
+	if world_env:
+		world_env.tonemap_exposure = 1.12
+	_apply_quality()
+	_rebuild_player_car()
+	_save_game()
+
+func _update_kids_physics(delta: float, vel: Vector3) -> void:
+	var node: Node3D = player.node
+	var speed := vel.length()
+	# Rampas: salto alegre com confetes.
+	if not player_airborne and speed > 9.0:
+		for pu in powerups:
+			if pu.kind == "ramp" and node.position.distance_to(pu.home) < 4.6:
+				player_vy = 8.5 + speed * 0.16
+				player_airborne = true
+				_confetti_burst(node.position)
+				break
+	if player_airborne:
+		player_vy -= 22.0 * delta
+		node.position.y += player_vy * delta
+		if node.position.y <= 0.05:
+			node.position.y = 0.05
+			player_vy = 0.0
+			player_airborne = false
+			_confetti_burst(node.position)  # aterrissagem macia, sem dano
+	else:
+		node.position.y = 0.05
+	if bubble_timer > 0.0:
+		bubble_timer -= delta
+	if magnet_timer > 0.0:
+		magnet_timer -= delta
+	var shield := node.get_meta("bubble_shield") as Node3D
+	if shield:
+		shield.visible = bubble_timer > 0.0
+
+func _update_powerups(delta: float) -> void:
+	var node: Node3D = player.node
+	for pu in powerups:
+		if pu.kind == "ramp" or pu.taken:
+			continue
+		var pn := pu.node as Node3D
+		pn.rotate_y(delta * 2.4)
+		pn.position.y = pu.home.y + sin(Time.get_ticks_msec() / 420.0 + pu.phase) * 0.22
+		var dist := node.position.distance_to(pn.position)
+		# Ímã de moedas: moedas voam até o carro.
+		if pu.kind == "coin" and magnet_timer > 0.0 and dist < 20.0 and dist > 0.1:
+			pn.position = pn.position.move_toward(node.position + Vector3(0, 1.2, 0), delta * 26.0)
+			dist = node.position.distance_to(pn.position)
+		if dist < 3.1:
+			pu.taken = true
+			pn.visible = false
+			match pu.kind:
+				"coin":
+					kids_coins += 1
+					kids_coins_total += 1
+					_confetti_burst(pn.position)
+					_save_game()
+				"bubble":
+					bubble_timer = 12.0
+					hud_msg.text = "Bolha de sabão protetora!"
+					_confetti_burst(pn.position)
+				"spring":
+					player_vy = 13.0
+					player_airborne = true
+					hud_msg.text = "Mola! Uhuuu!"
+					_confetti_burst(pn.position)
+				"magnet":
+					magnet_timer = 14.0
+					hud_msg.text = "Ímã de moedas ligado!"
+					_confetti_burst(pn.position)
+			if pu.kind != "coin":
+				get_tree().create_timer(1.8).timeout.connect(func() -> void:
+					if kids_mode:
+						hud_msg.text = "")
+
+func _apply_scenario() -> void:
+	# 3 pistas do Modo Família: muda céu/sol/neblina/clima do mesmo mundo.
+	if not world_env:
+		return
+	match scenario_idx:
+		0:  # Estrada da Praia
+			world_env.background_color = Color(0.42, 0.72, 0.98)
+			world_env.fog_light_color = Color(0.78, 0.88, 0.98)
+			world_env.ambient_light_color = Color(0.9, 0.92, 1.0)
+			if sun:
+				sun.light_color = Color(1.0, 0.94, 0.8)
+				sun.light_energy = 1.45
+		1:  # Parque da Floresta
+			world_env.background_color = Color(0.55, 0.82, 0.72)
+			world_env.fog_light_color = Color(0.62, 0.85, 0.68)
+			world_env.ambient_light_color = Color(0.8, 0.95, 0.82)
+			if sun:
+				sun.light_color = Color(0.95, 1.0, 0.85)
+				sun.light_energy = 1.3
+		_:  # Cidade do Futuro
+			world_env.background_color = Color(0.45, 0.5, 0.95)
+			world_env.fog_light_color = Color(0.65, 0.65, 0.98)
+			world_env.ambient_light_color = Color(0.85, 0.85, 1.0)
+			world_env.glow_intensity = 0.6
+			if sun:
+				sun.light_color = Color(0.9, 0.92, 1.0)
+				sun.light_energy = 1.35
+
+func _honk() -> void:
+	# Buzina alegre do Passeio Livre (som sintetizado, sem arquivo externo).
+	if horn_player == null:
+		horn_player = AudioStreamPlayer.new()
+		var wav := AudioStreamWAV.new()
+		wav.format = AudioStreamWAV.FORMAT_8_BITS
+		wav.mix_rate = 22050
+		var data := PackedByteArray()
+		for i in int(22050 * 0.38):
+			var t := float(i) / 22050.0
+			var v := sin(t * TAU * 523.0) * 0.6 + sin(t * TAU * 659.0) * 0.4
+			data.append(int(128.0 + v * 90.0 * (1.0 - t / 0.38)))
+		wav.data = data
+		horn_player.stream = wav
+		add_child(horn_player)
+	horn_player.play()
+	_confetti_burst((player.node as Node3D).position)
+	hud_msg.text = "Bi-bi! "
+	get_tree().create_timer(1.2).timeout.connect(func() -> void:
+		if kids_mode:
+			hud_msg.text = "")
+
+func _build_parental_panel(parent: Control) -> void:
+	# Área dos Pais com conta de matemática (controle parental simples):
+	# sem compras/anúncios no jogo; aqui só ajustes e apagar o save.
+	parental_panel = PanelContainer.new()
+	parental_panel.set_anchors_preset(Control.PRESET_CENTER)
+	parental_panel.position = Vector2(-260, -210)
+	parental_panel.custom_minimum_size = Vector2(520, 420)
+	parental_panel.visible = false
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color(0.98, 0.97, 0.94, 0.98)
+	st.border_color = Color(0.35, 0.65, 0.45)
+	st.set_border_width_all(4)
+	st.set_corner_radius_all(20)
+	st.set_content_margin_all(22)
+	parental_panel.add_theme_stylebox_override("panel", st)
+	parent.add_child(parental_panel)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 12)
+	parental_panel.add_child(box)
+	var title := Label.new()
+	title.text = "Área dos Pais"
+	title.add_theme_font_size_override("font_size", 34)
+	title.add_theme_color_override("font_color", Color(0.15, 0.3, 0.2))
+	box.add_child(title)
+	parental_msg = Label.new()
+	parental_msg.add_theme_font_size_override("font_size", 24)
+	parental_msg.add_theme_color_override("font_color", Color(0.2, 0.2, 0.25))
+	parental_msg.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(parental_msg)
+	parental_input = LineEdit.new()
+	parental_input.placeholder_text = "Resposta"
+	parental_input.add_theme_font_size_override("font_size", 30)
+	parental_input.custom_minimum_size = Vector2(0, 58)
+	box.add_child(parental_input)
+	var confirm := Button.new()
+	confirm.text = "Confirmar"
+	confirm.add_theme_font_size_override("font_size", 28)
+	confirm.custom_minimum_size = Vector2(0, 56)
+	confirm.pressed.connect(_check_parental)
+	box.add_child(confirm)
+	var tilt_btn := Button.new()
+	tilt_btn.text = "Inclinação (volante): ligar/desligar"
+	tilt_btn.add_theme_font_size_override("font_size", 23)
+	tilt_btn.custom_minimum_size = Vector2(0, 50)
+	tilt_btn.pressed.connect(func() -> void:
+		tilt_on = not tilt_on
+		_save_game()
+		parental_msg.text = "Inclinação " + ("LIGADA" if tilt_on else "desligada") + ".")
+	box.add_child(tilt_btn)
+	var reset_btn := Button.new()
+	reset_btn.text = "Apagar progresso salvo"
+	reset_btn.add_theme_font_size_override("font_size", 23)
+	reset_btn.custom_minimum_size = Vector2(0, 50)
+	reset_btn.pressed.connect(func() -> void:
+		kids_coins_total = 0
+		_save_game()
+		parental_msg.text = "Progresso apagado.")
+	box.add_child(reset_btn)
+	var close_btn := Button.new()
+	close_btn.text = "Fechar"
+	close_btn.add_theme_font_size_override("font_size", 26)
+	close_btn.custom_minimum_size = Vector2(0, 52)
+	close_btn.pressed.connect(func() -> void: parental_panel.visible = false)
+	box.add_child(close_btn)
+
+func _open_parental() -> void:
+	var a := rng.randi_range(6, 14)
+	var b := rng.randi_range(5, 12)
+	parental_answer = a + b
+	parental_input.text = ""
+	parental_msg.text = "Para entrar, um adulto resolve: quanto é %d + %d?" % [a, b]
+	parental_panel.visible = true
+
+func _check_parental() -> void:
+	if parental_input.text.strip_edges() == str(parental_answer):
+		parental_msg.text = "Bem-vindo! Ajustes abaixo. O Modo Família não tem compras, anúncios nem chat."
+	else:
+		parental_msg.text = "Ops, tente de novo. "
